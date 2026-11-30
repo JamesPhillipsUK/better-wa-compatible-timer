@@ -68,7 +68,6 @@ class StateFile:
         stateDict = json.loads(state)
         requestDict = json.loads(request.decode())
         stateDict["pending"] = self.normalise(requestDict["message"])
-        print(stateDict["pending"])
         self.writeState(stateDict)
         return self.readState()
 

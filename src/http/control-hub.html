@@ -232,6 +232,17 @@
       </button>
     </div>
 
+    <form id="birthdayForm" class="row">
+      <label for="birthdayName">Birthday</label>
+      <input id="birthdayName" type="text" maxlength="32"
+             placeholder="Archer’s name" autocomplete="off" required>
+      <button id="showBirthday" class="primary" type="submit" disabled>
+        Show birthday greeting
+      </button>
+      <button id="clearBirthday" type="button" disabled>Dismiss greeting</button>
+      <span class="muted">Birthday Greeting IN (15 seconds)</span>
+    </form>
+
     <details>
       <summary>Message presets</summary>
       <div class="row">
@@ -297,6 +308,8 @@
     }
 
     function updateButtons() {
+      byId("showBirthday").disabled = !ready || busy || !byId("birthdayName").value.trim();
+      byId("clearBirthday").disabled = !ready || busy;
       styleSelect.disabled = !ready || busy;
       byId("saveStyle").disabled = !ready || busy;
       byId("queueMessage").disabled =
@@ -419,7 +432,7 @@
         await action();
       } catch (error) {
         feedback.textContent =
-          "Could not confirm the change. Check the saved state before retrying.";
+          "Could not confirm. Check the state before retrying.";
         console.warn(error);
       } finally {
         busy = false;
@@ -463,13 +476,30 @@
         const state = await api("/api/message-state/pending", { message });
         renderMessages(state);
 
-        // Preserve any new text typed while the request was running.
+        // Retain any new text typed while the request was running.
         if (input.value.trim() === message) {
           input.value = "";
         }
 
         updateInput();
         feedback.textContent = "Message queued.";
+      });
+    });
+
+    byId("birthdayName").addEventListener("input", updateButtons);
+    byId("birthdayForm").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const name = byId("birthdayName").value.trim();
+      if (!name) return;
+      performAction(async function () {
+        await api("/api/birthday", { name });
+        feedback.textContent = "Birthday greeting IN.";
+      });
+    });
+    byId("clearBirthday").addEventListener("click", function () {
+      performAction(async function () {
+        await api("/api/birthday", { name: "" });
+        feedback.textContent = "Birthday greeting OUT.";
       });
     });
 

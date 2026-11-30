@@ -12,6 +12,7 @@ import urllib
 import http.server
 import socketserver
 import threading
+from displayDiagnostics import LOG, ROUTES, RequestTracker, configure
 from typing import Tuple
 from http import HTTPStatus
 from stateManager import StateFile
@@ -32,8 +33,35 @@ def getSetup(setupFile: str) -> dict:
 
 class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
     state = StateFile()
+    # All requests share these locks, including the complete read/update/write.
     message_lock = threading.Lock()
     settings_lock = threading.Lock()
+
+    def diagnostic(self, event, elapsed=0):
+        path = getattr(self, "path", "").partition("?")[0]
+        route = path if path in ROUTES else ("other" if path else "awaiting-headers")
+        LOG.warning("%s client=%s route=%s elapsed_s=%.2f", event,
+                    self.client_address[0], route, elapsed)
+
+    def handle_one_request(self):
+        tracker = self.server.tracker
+        tracker.begin(self)
+        try:
+            super().handle_one_request()
+        except Exception as exc:
+            self.diagnostic("request-error:" + type(exc).__name__)
+            self.close_connection = True
+        finally:
+            tracker.finish(self)
+
+    def log_request(self, code="-", size="-"):
+        if isinstance(code, int) and code >= 400:
+            self.diagnostic("http-" + str(int(code)))
+
+    def log_message(self, fmt, *args):
+        # The base handler reports socket timeouts here. Never format raw input.
+        if any(isinstance(arg, TimeoutError) for arg in args):
+            self.diagnostic("socket-timeout")
 
     def __init__(self,
                  request: bytes,
@@ -77,8 +105,8 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
                                  "application/json; charset=utf-8")
 
     def generateAPIResponse(self, name: str, data: str = None) -> bytes:
-        """Generate an API response."""
-
+        """ Generates an API response.
+        """
         if name == "/get-image-list":
             return self.state.getImageList()
 
@@ -95,6 +123,39 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
                 case "/clear-active":
                     return self.state.clearActive()
 
+    def birthdayState(self):
+            # Only held in memory: a server restart always clears the greeting.
+            with self.server.birthday_lock:
+                remaining = int((self.server.birthday_until - time.monotonic()) * 1000)
+                if remaining > 0:
+                    return {"name": self.server.birthday_name, "remainingMs": remaining}
+            return None
+    
+        def handleBirthday(self):
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 512:
+                    raise ValueError
+                data = json.loads(self.rfile.read(size))
+                name = data.get("name") if isinstance(data, dict) else None
+                if not isinstance(name, str):
+                    raise ValueError
+                name = " ".join(name.split())
+                if len(name) > 32 or not name.isprintable() and name:
+                    raise ValueError
+            except (ValueError, UnicodeError):
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            with self.server.birthday_lock:
+                self.server.birthday_name = name
+                self.server.birthday_until = time.monotonic() + 15 if name else 0
+            response = b'{"ok":true}'
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
     def handleInternalServerError(self) -> None:
         """ Handles server-side errors.
             Any error encountered here is assumed to be a 500 error.
@@ -109,6 +170,11 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
             Some sections of Philip's API implementation POST, others
             prefer to GET.  Thanks, Philip - I hate this.
         """
+
+        if self.path == "/api/birthday":
+                    self.handleBirthday()
+                    return
+
         if self.path == "/api/display-settings":
             try:
                 content_length = int(self.headers.get("Content-Length", "0"))
@@ -217,8 +283,9 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
             self.send_response(HTTPStatus.OK)
             self.generateAPIResponseHeaders("/message-state")
             self.end_headers()
-            self.wfile.write(bytes(self.generateAPIResponse("/message-state"),
-                                   encoding='utf8'))
+            state = json.loads(self.generateAPIResponse("/message-state"))
+            state["birthday"] = self.birthdayState()
+            self.wfile.write(json.dumps(state).encode("utf-8"))
         elif self.path == "/api/get-image-list":
             self.send_response(HTTPStatus.OK)
             self.generateAPIResponseHeaders("/get-image-list")
@@ -270,14 +337,21 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
             return
 
 class DisplayHTTPServer(socketserver.ThreadingTCPServer):
-    """Serve displays independently, with a limit on open connections."""
+    """Allow several clients while limiting stalled connections."""
 
     daemon_threads = True
     request_queue_size = 32
 
     def __init__(self, server_address, handler):
+        self.tracker = RequestTracker()
+        self.birthday_lock = threading.Lock()
+        self.birthday_name = ""
+        self.birthday_until = 0
         self._connection_slots = threading.BoundedSemaphore(32)
         super().__init__(server_address, handler)
+
+    def service_actions(self):
+        self.tracker.tick()
 
     def get_request(self):
         request, address = super().get_request()
@@ -286,6 +360,7 @@ class DisplayHTTPServer(socketserver.ThreadingTCPServer):
 
     def process_request(self, request, client_address):
         if not self._connection_slots.acquire(blocking=False):
+            self.tracker.reject()
             self.shutdown_request(request)
             return
         try:
@@ -300,13 +375,20 @@ class DisplayHTTPServer(socketserver.ThreadingTCPServer):
         finally:
             self._connection_slots.release()
 
+
 def runServer() -> None:
     """ Runs the internal server for the LED Displays and messaging API.
     """
-    setup = getSetup(f"src{os.sep}LEDSetup.json")
-    bind_address = setup.get("bind_address", setup["hostname"])
-    server = DisplayHTTPServer(
-        (bind_address, setup["port"]),
-        HTTPServerHandler
-    )
-    server.serve_forever()
+    configure()
+    LOG.info("starting")
+    try:
+        setup = getSetup(f"src{os.sep}LEDSetup.json")
+        address = setup.get("bind_address", setup["hostname"])
+        with DisplayHTTPServer((address, setup["port"]), HTTPServerHandler) as server:
+            LOG.info("listening port=%d", server.server_address[1])
+            server.serve_forever()
+    except Exception as exc:
+        LOG.error("server-error type=%s errno=%s", type(exc).__name__, getattr(exc, "errno", None))
+        raise
+    finally:
+        LOG.info("server loop exited")

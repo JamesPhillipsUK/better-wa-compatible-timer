@@ -141,64 +141,70 @@ function setMessageState(state) {
   messageState.active = normalizeMessage((state && state.active) || "");
 }
 
+let birthdayName = "";
+let birthdayUntil = 0;
+let birthdayTimer;
+let expiryShooter = null;
+
+function renderExpiry() {
+  if (expiryShooter === null || Date.now() - lastTimeMessageAt > 3000 ||
+      document.body.classList.contains("disconnected")) return;
+
+  if (birthdayName && performance.now() < birthdayUntil) {
+    showActiveMessage(birthdayName);
+    topLabelEl.textContent = "HAPPY BIRTHDAY!";
+    topLabelEl.style.display = "block";
+    topLabelEl.style.fontSize = "min(8vw, 14vh)";
+    secondaryEl.textContent = "";
+  } else {
+    topLabelEl.style.fontSize = "";
+    if (messageState.active) showActiveMessage(messageState.active);
+    else showNextPhase(expiryShooter);
+  }
+}
+
 async function requestMessageState(path, method) {
   const controller = new AbortController();
+  const started = performance.now();
   const timeout = setTimeout(() => controller.abort(), 3000);
 
   try {
     const response = await fetch(MESSAGE_API_BASE + path, {
-      method: method,
-      headers: { "Accept": "application/json" },
+      method,
+      headers: { Accept: "application/json" },
       cache: "no-store",
       signal: controller.signal
     });
-
-    if (!response.ok) {
-      throw new Error("Message request failed: " + response.status);
-    }
-
+    if (!response.ok) throw new Error("Message request failed: " + response.status);
     const state = await response.json();
     setMessageState(state);
-    return messageState;
+    if (method === "GET") {
+      const birthday = state.birthday;
+      birthdayName = birthday && typeof birthday.name === "string" ? birthday.name : "";
+      const remaining = birthday && Number.isFinite(birthday.remainingMs)
+        ? Math.min(15000, Math.max(0, birthday.remainingMs)) : 0;
+      birthdayUntil = started + remaining;
+      clearTimeout(birthdayTimer);
+      if (birthdayName && birthdayUntil > performance.now()) {
+        birthdayTimer = setTimeout(renderExpiry, birthdayUntil - performance.now() + 1);
+      }
+    }
   } finally {
     clearTimeout(timeout);
   }
 }
 
-function fetchMessageState() {
-  return requestMessageState("/api/message-state", "GET");
-}
-
-function consumePendingMessage() {
-  return requestMessageState("/api/message-state/consume", "POST");
-}
-
-function clearActiveMessage() {
-  return requestMessageState("/api/message-state/clear-active", "POST");
-}
-
-function tryConsumePendingMessageIfNeeded(whoShoots) {
-
-  if (!wasInExpiryState || isConsumingMessage) {
-    return;
-  }
-
+async function tryConsumePendingMessageIfNeeded() {
+  if (!wasInExpiryState || isConsumingMessage) return;
   isConsumingMessage = true;
-
-  consumePendingMessage()
-    .then(function () {
-
-      if (wasInExpiryState && messageState.active) {
-        showActiveMessage(messageState.active);
-      } else if (wasInExpiryState && whoShoots !== undefined) {
-        showNextPhase(whoShoots);
-      }
-
-      isConsumingMessage = false;
-    })
-    .catch(function () {
-      isConsumingMessage = false;
-    });
+  try {
+    await requestMessageState("/api/message-state/consume", "POST");
+    renderExpiry();
+  } catch {
+    // Continue showing timing information if the API is unavailable.
+  } finally {
+    isConsumingMessage = false;
+  }
 }
 
 function getMessageFontSize(message) {
@@ -462,6 +468,8 @@ function showNextPhase(whoShoots) {
 
 function setDisconnectedState(isDisconnected) {
   if (isDisconnected) {
+    expiryShooter = null;
+    topLabelEl.style.fontSize = "";
     document.body.classList.add("disconnected");
     document.body.classList.remove("mode-flag");
     clearBackgroundColours();
@@ -652,15 +660,15 @@ if (typeof io !== "undefined") {
     autoConnect: true
   });
 
-    async function pollMessageState() {
+  async function pollMessageState() {
     try {
-      await fetchMessageState();
-
+      await requestMessageState("/api/message-state", "GET");
+      renderExpiry();
       if (wasInExpiryState && !messageState.active && messageState.pending) {
         tryConsumePendingMessageIfNeeded();
       }
     } catch {
-      // Keep the last known state and try again on the next poll.
+      // the display has to keep going if a request fails
     } finally {
       setTimeout(pollMessageState, 1000);
     }
@@ -705,6 +713,8 @@ if (typeof io !== "undefined") {
     const numericTime1 = Number(time1);
     const isFast = isFastState(numericTime1, light1, light2);
     const isExpiryState = isEndFinishedState(time1, light1, time2, light2, numbers, whoShoots);
+    expiryShooter = isExpiryState && !isFast ? whoShoots : null;
+    topLabelEl.style.fontSize = "";
 
     if (isExpiryState && !wasInExpiryState) {
       wasInExpiryState = true;
@@ -717,23 +727,19 @@ if (typeof io !== "undefined") {
 
       if (messageState.active) {
         messageState.active = "";
-        clearActiveMessage().catch(function () { });
+        requestMessageState("/api/message-state/clear-active", "POST").catch(function () { });
       }
     }
 
     if (isExpiryState && !messageState.active && !hasTriedConsumeThisExpiry) {
       hasTriedConsumeThisExpiry = true;
-      tryConsumePendingMessageIfNeeded(whoShoots);
+      tryConsumePendingMessageIfNeeded();
     }
 
     if (isFast) {
       showFast();
     } else if (isExpiryState) {
-      if (messageState.active) {
-        showActiveMessage(messageState.active);
-      } else {
-        showNextPhase(whoShoots);
-      }
+      renderExpiry();
     } else {
       showNormalTimer(time1);
     }
