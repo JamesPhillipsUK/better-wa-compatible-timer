@@ -12,6 +12,7 @@ import urllib
 import http.server
 import socketserver
 import threading
+import time
 from displayDiagnostics import LOG, ROUTES, RequestTracker, configure
 from typing import Tuple
 from http import HTTPStatus
@@ -124,37 +125,37 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
                     return self.state.clearActive()
 
     def birthdayState(self):
-            # Only held in memory: a server restart always clears the greeting.
-            with self.server.birthday_lock:
-                remaining = int((self.server.birthday_until - time.monotonic()) * 1000)
-                if remaining > 0:
-                    return {"name": self.server.birthday_name, "remainingMs": remaining}
-            return None
-    
-        def handleBirthday(self):
-            try:
-                size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 512:
-                    raise ValueError
-                data = json.loads(self.rfile.read(size))
-                name = data.get("name") if isinstance(data, dict) else None
-                if not isinstance(name, str):
-                    raise ValueError
-                name = " ".join(name.split())
-                if len(name) > 32 or not name.isprintable() and name:
-                    raise ValueError
-            except (ValueError, UnicodeError):
-                self.send_error(HTTPStatus.BAD_REQUEST)
-                return
-            with self.server.birthday_lock:
-                self.server.birthday_name = name
-                self.server.birthday_until = time.monotonic() + 15 if name else 0
-            response = b'{"ok":true}'
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(response)))
-            self.end_headers()
-            self.wfile.write(response)
+        # Only held in memory: a server restart always clears the greeting.
+        with self.server.birthday_lock:
+            remaining = int((self.server.birthday_until - time.monotonic()) * 1000)
+            if remaining > 0:
+                return {"name": self.server.birthday_name, "remainingMs": remaining}
+        return None
+
+    def handleBirthday(self):
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 512:
+                raise ValueError
+            data = json.loads(self.rfile.read(size))
+            name = data.get("name") if isinstance(data, dict) else None
+            if not isinstance(name, str):
+                raise ValueError
+            name = " ".join(name.split())
+            if len(name) > 32 or not name.isprintable() and name:
+                raise ValueError
+        except (ValueError, UnicodeError):
+            self.send_error(HTTPStatus.BAD_REQUEST)
+            return
+        with self.server.birthday_lock:
+            self.server.birthday_name = name
+            self.server.birthday_until = time.monotonic() + 15 if name else 0
+        response = b'{"ok":true}'
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
 
     def handleInternalServerError(self) -> None:
         """ Handles server-side errors.
@@ -172,8 +173,8 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
         """
 
         if self.path == "/api/birthday":
-                    self.handleBirthday()
-                    return
+            self.handleBirthday()
+            return
 
         if self.path == "/api/display-settings":
             try:
