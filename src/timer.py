@@ -141,6 +141,9 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
             name = data.get("name") if isinstance(data, dict) else None
             if not isinstance(name, str):
                 raise ValueError
+            duration = data.get("duration", 15)
+            if type(duration) is not int or duration not in (15, 30, 60, 120):
+                raise ValueError
             name = " ".join(name.split())
             if len(name) > 32 or not name.isprintable() and name:
                 raise ValueError
@@ -149,7 +152,7 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
             return
         with self.server.birthday_lock:
             self.server.birthday_name = name
-            self.server.birthday_until = time.monotonic() + 15 if name else 0
+            self.server.birthday_until = time.monotonic() + duration if name else 0
         response = b'{"ok":true}'
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "application/json; charset=utf-8")

@@ -182,7 +182,7 @@ async function requestMessageState(path, method) {
       const birthday = state.birthday;
       birthdayName = birthday && typeof birthday.name === "string" ? birthday.name : "";
       const remaining = birthday && Number.isFinite(birthday.remainingMs)
-        ? Math.min(15000, Math.max(0, birthday.remainingMs)) : 0;
+        ? Math.min(120000, Math.max(0, birthday.remainingMs)) : 0;
       birthdayUntil = started + remaining;
       clearTimeout(birthdayTimer);
       if (birthdayName && birthdayUntil > performance.now()) {

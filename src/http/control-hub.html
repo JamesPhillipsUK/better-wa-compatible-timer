@@ -232,17 +232,6 @@
       </button>
     </div>
 
-    <form id="birthdayForm" class="row">
-      <label for="birthdayName">Birthday</label>
-      <input id="birthdayName" type="text" maxlength="32"
-             placeholder="Archer’s name" autocomplete="off" required>
-      <button id="showBirthday" class="primary" type="submit" disabled>
-        Show birthday greeting
-      </button>
-      <button id="clearBirthday" type="button" disabled>Dismiss greeting</button>
-      <span class="muted">Birthday Greeting IN (15 seconds)</span>
-    </form>
-
     <details>
       <summary>Message presets</summary>
       <div class="row">
@@ -260,22 +249,35 @@
     </details>
 
     <details>
+      <summary>Birthday</summary>
+      <form id="birthdayForm" class="row">
+        <label for="birthdayName">Birthday</label>
+        <input id="birthdayName" type="text" maxlength="32"
+              placeholder="Archer’s name" autocomplete="off" required>
+        <label for="birthdayImageFile">Choose image</label>
+        <input id="birthdayImageFile" type="file" accept="image/jpeg,image/png">
+        <img id="birthdayImagePreview" alt="Preview of selected graphic"
+            style="display: none; max-width: 160px; max-height: 90px;">
+        <select id="birthdayDuration" aria-label="Birthday greeting duration">
+          <option value="15">15 seconds</option>
+          <option value="30">30 seconds</option>
+          <option value="60">1 minute</option>
+          <option value="120">2 minutes</option>
+        </select>
+        <button id="showBirthday" class="primary" type="submit" disabled>
+          Birthday IN
+        </button>
+        <button id="clearBirthday" type="button" disabled>Birthday OUT</button>
+        <span class="muted">Birthday Greeting IN (15 seconds)</span>
+      </form>
+    </details>
+
+    <details>
       <summary>Help</summary>
       <div class="help">
-        <p>
-          <strong>Details:</strong> the selection affects two-detail
-          shooting only. Three details remain AB / CD / EF;
-          single-detail shooting shows no letters.
-        </p>
-        <p>
-          <strong>Messages:</strong> queue a message for the display’s
-          normal message point in the timing cycle. This is not an
-          immediate screen override. Maximum length: 40 characters.
-        </p>
-        <p>
-          Saving a detail setting updates connected displays
-          automatically and persists after a server restart.
-        </p>
+        <p><strong>Detail display:</strong> this controls the text underneat the timer when shooting with two details only. If you have three archers on the line at once, choose ABC / DEF. Otherwise, leave it as AB / CD.</p>
+        <p><strong>Messages:</strong> queue a message to be displayed AFTER the timing sequence has finished for this end. This can be overriden by the DOS by selecting "load next end".</p>
+        <p><strong>Birthday</strong> celebrating an archer? Select a graphic and push Image IN to override the boards. OUT clears them. Or write a name to add the celebration to the noraml message rotation.</p>
       </div>
     </details>
 
@@ -486,13 +488,32 @@
       });
     });
 
+    let birthdayPreviewUrl = null;
+
+    byId("birthdayImageFile").addEventListener("change", function () {
+      const preview = byId("birthdayImagePreview");
+      const file = this.files[0];
+
+      if (birthdayPreviewUrl) URL.revokeObjectURL(birthdayPreviewUrl);
+      birthdayPreviewUrl = file ? URL.createObjectURL(file) : null;
+
+      if (birthdayPreviewUrl) {
+        preview.src = birthdayPreviewUrl;
+        preview.style.display = "block";
+      } else {
+        preview.removeAttribute("src");
+        preview.style.display = "none";
+      }
+    });
+
     byId("birthdayName").addEventListener("input", updateButtons);
     byId("birthdayForm").addEventListener("submit", function (event) {
       event.preventDefault();
       const name = byId("birthdayName").value.trim();
       if (!name) return;
       performAction(async function () {
-        await api("/api/birthday", { name });
+        const duration = Number(byId("birthdayDuration").value);
+        await api("/api/birthday", { name, duration });
         feedback.textContent = "Birthday greeting IN.";
       });
     });
