@@ -125,11 +125,15 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
                     return self.state.clearActive()
 
     def birthdayState(self):
-        # Only held in memory: a server restart always clears the greeting.
+        # Only held in memory, server restart clears the greeting.
         with self.server.birthday_lock:
             remaining = int((self.server.birthday_until - time.monotonic()) * 1000)
             if remaining > 0:
-                return {"name": self.server.birthday_name, "remainingMs": remaining}
+                return {
+                    "name": self.server.birthday_name,
+                    "image": self.server.birthday_image,
+                    "remainingMs": remaining,
+                }
         return None
 
     def handleBirthday(self):
@@ -141,6 +145,9 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
             name = data.get("name") if isinstance(data, dict) else None
             if not isinstance(name, str):
                 raise ValueError
+            image = data.get("image", False)
+            if type(image) is not bool:
+                raise ValueError                        
             duration = data.get("duration", 15)
             if type(duration) is not int or duration not in (15, 30, 60, 120):
                 raise ValueError
@@ -152,7 +159,8 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
             return
         with self.server.birthday_lock:
             self.server.birthday_name = name
-            self.server.birthday_until = time.monotonic() + duration if name else 0
+            self.server.birthday_image = image
+            self.server.birthday_until = time.monotonic() + duration if (name or image) else 0
         response = b'{"ok":true}'
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -169,11 +177,81 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(bytes("500: Internal Server Error.".encode()))
 
+    def serveBirthdayImage(self):
+        path = os.path.join(os.path.dirname(__file__), "birthday-image.bin")
+        try:
+            with self.server.birthday_lock:
+                with open(path, "rb") as file:
+                    image = file.read()
+        except FileNotFoundError:
+            self.send_error(404, "No birthday image has been saved.")
+            return
+        except OSError:
+            self.send_error(500, "Could not read the saved image.")
+            return
+
+        if image.startswith(b"\x89PNG\r\n\x1a\n"):
+            kind = "image/png"
+        elif image.startswith(b"\xff\xd8\xff"):
+            kind = "image/jpeg"
+        else:
+            self.send_error(415, "The saved image is not a JPEG or PNG.")
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(image)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(image)
+
+    def saveBirthdayImage(self):
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = 0
+        if not 1 <= size <= 5 * 1024 * 1024:
+            self.send_error(400, "Choose an image up to 5 MiB.")
+            return
+
+        kind = self.headers.get_content_type()
+        signatures = {
+            "image/jpeg": b"\xff\xd8\xff",
+            "image/png": b"\x89PNG\r\n\x1a\n",
+        }
+        if kind not in signatures:
+            self.send_error(415, "Choose a JPEG or PNG.")
+            return
+
+        image = self.rfile.read(size)
+        if len(image) != size or not image.startswith(signatures[kind]):
+            self.send_error(400, "Image data does not match its format.")
+            return
+
+        path = os.path.join(os.path.dirname(__file__), "birthday-image.bin")
+        temporary = path + ".tmp"
+        try:
+            with self.server.birthday_lock:
+                with open(temporary, "wb") as file:
+                    file.write(image)
+                os.replace(temporary, path)
+        except OSError:
+            self.send_error(500, "Could not save the image.")
+            return
+
+        self.send_response(204)
+        self.end_headers()
+
     def do_POST(self) -> None:
         """ Handles all POST requests.
             Some sections of Philip's API implementation POST, others
             prefer to GET.  Thanks, Philip - I hate this.
         """
+
+        if self.path == "/api/birthday-image":
+            self.saveBirthdayImage()
+            return
 
         if self.path == "/api/birthday":
             self.handleBirthday()
@@ -263,6 +341,10 @@ class HTTPServerHandler(http.server.SimpleHTTPRequestHandler):
         """
         self.path = self.path.split('?')[0]
 
+        if self.path == "/api/birthday-image":
+            self.serveBirthdayImage()
+            return
+        
         if self.path == "/api/display-settings":
             try:
                 with self.settings_lock:
@@ -350,6 +432,7 @@ class DisplayHTTPServer(socketserver.ThreadingTCPServer):
         self.tracker = RequestTracker()
         self.birthday_lock = threading.Lock()
         self.birthday_name = ""
+        self.birthday_image = False
         self.birthday_until = 0
         self._connection_slots = threading.BoundedSemaphore(32)
         super().__init__(server_address, handler)

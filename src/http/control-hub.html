@@ -250,26 +250,37 @@
 
     <details>
       <summary>Birthday</summary>
-      <form id="birthdayForm" class="row">
-        <label for="birthdayName">Birthday</label>
-        <input id="birthdayName" type="text" maxlength="32"
-              placeholder="Archer’s name" autocomplete="off" required>
-        <label for="birthdayImageFile">Choose image</label>
-        <input id="birthdayImageFile" type="file" accept="image/jpeg,image/png">
-        <img id="birthdayImagePreview" alt="Preview of selected graphic"
-            style="display: none; max-width: 160px; max-height: 90px;">
-        <select id="birthdayDuration" aria-label="Birthday greeting duration">
-          <option value="15">15 seconds</option>
-          <option value="30">30 seconds</option>
-          <option value="60">1 minute</option>
-          <option value="120">2 minutes</option>
-        </select>
-        <button id="showBirthday" class="primary" type="submit" disabled>
-          Birthday IN
-        </button>
-        <button id="clearBirthday" type="button" disabled>Birthday OUT</button>
-        <span class="muted">Birthday Greeting IN (15 seconds)</span>
-      </form>
+        <form id="birthdayForm">
+          <div class="row">
+            <label for="birthdayName">Text</label>
+            <input id="birthdayName" type="text" maxlength="32"
+                  placeholder="Archer’s name" autocomplete="off">
+            <button id="showBirthday" class="primary" type="submit" disabled>
+              Text In
+            </button>
+          </div>
+
+          <div class="row">
+            <label for="birthdayImageFile">Image</label>
+            <input id="birthdayImageFile" type="file" accept="image/jpeg,image/png">
+            <button id="saveBirthdayImage" type="button">Save image</button>
+            <button id="birthdayImageIn" class="primary" type="button">Image In</button>
+            <img id="birthdayImagePreview" alt="Preview of selected graphic"
+                style="display: none; max-width: 140px; max-height: 70px;">
+          </div>
+
+          <div class="row">
+            <label for="birthdayDuration">Duration</label>
+            <select id="birthdayDuration">
+              <option value="15">15 seconds</option>
+              <option value="30">30 seconds</option>
+              <option value="60">1 minute</option>
+              <option value="120">2 minutes</option>
+            </select>
+            <span id="birthdayCountdown" class="muted">No image active</span>
+            <button id="clearBirthday" type="button" disabled>Everything out</button>
+          </div>
+        </form>
     </details>
 
     <details>
@@ -388,6 +399,23 @@
       }
     }
 
+    let birthdayEndsAt = 0;
+    let birthdayKind = "";
+
+    function updateBirthdayCountdown() {
+      const seconds = Math.max(0, Math.ceil(
+        (birthdayEndsAt - performance.now()) / 1000
+      ));
+      const minutes = Math.floor(seconds / 60);
+      const remainder = String(seconds % 60).padStart(2, "0");
+
+      byId("birthdayCountdown").textContent = seconds > 0
+        ? birthdayKind + " · " + minutes + ":" + remainder + " left"
+        : "No birthday greeting active";
+    }
+
+    setInterval(updateBirthdayCountdown, 250);
+
     async function refreshState() {
       if (busy) {
         setTimeout(refreshState, 2000);
@@ -407,6 +435,12 @@
 
         renderSettings(settings);
         renderMessages(state);
+        const remaining = state.birthday?.remainingMs;
+        birthdayEndsAt = Number.isFinite(remaining) && remaining > 0
+          ? performance.now() + remaining
+          : 0;
+        birthdayKind = state.birthday?.image === true ? "Image" : "Text";
+        updateBirthdayCountdown();
         ready = true;
         byId("connection").textContent = "Display controls connected.";
       } catch (error) {
@@ -488,6 +522,32 @@
       });
     });
 
+    byId("saveBirthdayImage").addEventListener("click", function () {
+      const file = byId("birthdayImageFile").files[0];
+
+      if (!file) {
+        feedback.textContent = "Choose an image first.";
+        return;
+      }
+
+      performAction(async function () {
+        const response = await fetch("/api/birthday-image", {
+          method: "POST",
+          headers: { "Content-Type": file.type },
+          body: file,
+          signal: AbortSignal.timeout(10000)
+        });
+
+        if (response.status !== 204) {
+          feedback.textContent =
+            "Image not saved (HTTP " + response.status + ").";
+          return;
+        }
+
+        feedback.textContent = "Birthday image saved.";
+      });
+    });
+    
     let birthdayPreviewUrl = null;
 
     byId("birthdayImageFile").addEventListener("change", function () {
@@ -515,6 +575,14 @@
         const duration = Number(byId("birthdayDuration").value);
         await api("/api/birthday", { name, duration });
         feedback.textContent = "Birthday greeting IN.";
+      });
+    });
+    byId("birthdayImageIn").addEventListener("click", function () {
+      const duration = Number(byId("birthdayDuration").value);
+
+      performAction(async function () {
+        await api("/api/birthday", { name: "", image: true, duration });
+        feedback.textContent = "Image In sent.";
       });
     });
     byId("clearBirthday").addEventListener("click", function () {

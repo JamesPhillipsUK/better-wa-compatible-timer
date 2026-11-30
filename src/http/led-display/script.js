@@ -141,14 +141,33 @@ function setMessageState(state) {
   messageState.active = normalizeMessage((state && state.active) || "");
 }
 
+const birthdaySlide = document.createElement("img");
+birthdaySlide.alt = "Birthday greeting";
+birthdaySlide.style.cssText =
+  "display:none;position:fixed;inset:0;width:100%;height:100%;" +
+  "object-fit:contain;background:white;pointer-events:none;z-index:1000;";
+birthdaySlide.addEventListener("load", renderExpiry);
+document.body.appendChild(birthdaySlide);
+
 let birthdayName = "";
 let birthdayUntil = 0;
 let birthdayTimer;
 let expiryShooter = null;
+let birthdayImageAllowed = false;
 
 function renderExpiry() {
-  if (expiryShooter === null || Date.now() - lastTimeMessageAt > 3000 ||
-      document.body.classList.contains("disconnected")) return;
+  const timingOnline = Date.now() - lastTimeMessageAt <= 3000 &&
+    !document.body.classList.contains("disconnected");
+
+  const showImage = timingOnline && birthdayImageAllowed &&
+    birthdaySlide.hasAttribute("src") && birthdaySlide.naturalWidth > 0 &&
+    performance.now() < birthdayUntil;
+
+  birthdaySlide.style.display = showImage ? "block" : "none";
+  if (showImage) return;
+
+  if (!timingOnline || expiryShooter === null) return;
+
 
   if (birthdayName && performance.now() < birthdayUntil) {
     showActiveMessage(birthdayName);
@@ -180,12 +199,19 @@ async function requestMessageState(path, method) {
     setMessageState(state);
     if (method === "GET") {
       const birthday = state.birthday;
+      if (birthday?.image === true) {
+        if (!birthdaySlide.hasAttribute("src")) {
+          birthdaySlide.src = "/api/birthday-image";
+        }
+      } else {
+        birthdaySlide.removeAttribute("src");
+      }
       birthdayName = birthday && typeof birthday.name === "string" ? birthday.name : "";
       const remaining = birthday && Number.isFinite(birthday.remainingMs)
         ? Math.min(120000, Math.max(0, birthday.remainingMs)) : 0;
       birthdayUntil = started + remaining;
       clearTimeout(birthdayTimer);
-      if (birthdayName && birthdayUntil > performance.now()) {
+      if ((birthdayName || birthday?.image === true) && birthdayUntil > performance.now()) {
         birthdayTimer = setTimeout(renderExpiry, birthdayUntil - performance.now() + 1);
       }
     }
@@ -714,6 +740,12 @@ if (typeof io !== "undefined") {
     const isFast = isFastState(numericTime1, light1, light2);
     const isExpiryState = isEndFinishedState(time1, light1, time2, light2, numbers, whoShoots);
     expiryShooter = isExpiryState && !isFast ? whoShoots : null;
+    const waitingToStart = numericTime1 === 10 &&
+      Number(light1) === 1 && Number(light2) === 1 &&
+      (Number(time2) === 0 || Number(time2) === 10);
+
+    birthdayImageAllowed = !isFast && (isExpiryState || waitingToStart);
+    if (!birthdayImageAllowed) birthdaySlide.style.display = "none";
     topLabelEl.style.fontSize = "";
 
     if (isExpiryState && !wasInExpiryState) {
