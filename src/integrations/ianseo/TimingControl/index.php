@@ -52,7 +52,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($alreadyRunning) {
         $resultMessage =
-            'The display server is already responding. No startup requested.';
+            'The display server is already responding. No startup.';
     } elseif (!function_exists('exec')) {
         $resultMessage =
             'Startup is unavailable: PHP command execution is disabled.';
@@ -74,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($exitCode === 0) {
                 $resultMessage =
-                    'Startup requested. The controls will appear when the '
+                    'Startup. The controls will appear when the '
                     . 'display server responds. If it remains offline, check '
                     . 'Task Scheduler and that its Windows user is logged in.';
             } else {
@@ -330,7 +330,7 @@ include('Common/Templates/head.php');
     startForm.addEventListener("submit", function () {
         submitting = true;
         startButton.disabled = true;
-        showStatus("Requesting startup…");
+        showStatus("Starting…");
     });
 
     async function checkServer() {
